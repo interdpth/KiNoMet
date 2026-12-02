@@ -28,7 +28,7 @@ namespace KinometGui
         // video budget is under ~1 bit/pixel/second -- long videos like Steamboat
         // Willie (0.5) look far cleaner (SSIM 0.824 vs 0.766); short/high-budget ones
         // (the ALIE trailer, 2.0) stay full res. "on"/"off" force it.
-        public static string HalfRes = "auto";
+        public static string HalfRes = "off";
 
     }
 }
