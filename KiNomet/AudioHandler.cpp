@@ -113,13 +113,12 @@ AudioKinometPacket* AudioHandler::ProcessPackets()
 	AudioKinometPacket* curPack = GetCurrentPacket();
 	if (curPack != nullptr && curPack->tracked >= curPack->len)
 	{
-		free(packets[0]);
-		for (size_t i = 1; i < packets.size(); i++)
-		{
-			memcpy(&packets[i - 1], &packets[i], sizeof(AudioKinometPacket));
-		}
-
-		if (packets.size())packets.pop_back();//bringing all entries forward.
+		// Drop the finished packet. (This used to memcpy sizeof(AudioKinometPacket)
+		// bytes per slot of a vector of *pointers*, overrunning the vector's heap
+		// storage and clobbering the AudioV4 object's vtable on GBA -- the next
+		// virtual call then jumped into data.) Packets come from `new`, so delete.
+		delete packets[0];
+		packets.erase(packets.begin());
 		curPack = GetCurrentPacket();
 		if (curPack == nullptr) return nullptr;
 		curPack->tracked = 0;
@@ -132,7 +131,7 @@ void AudioHandler::ClearAudio()
 {
 	while (packets.size())
 	{
-		free(packets[packets.size() - 1]);
+		delete packets[packets.size() - 1];
 		packets.pop_back();
 	}
 }
@@ -167,7 +166,16 @@ bool AudioHandler::Exhausted()
 
 int AudioHandler::GetRemainingBytes()
 {
-	return (int)(&limitBuf - &BeginBuffer);;
+	// Bug: this took the addresses of the member POINTERS (&limitBuf,
+	// &BeginBuffer) instead of their VALUES, so it measured the fixed
+	// struct-layout distance between two fields (always 3, the number of
+	// unsigned char* members between them) instead of actual ring-buffer
+	// bytes remaining -- meaning Exhausted() (GetRemainingBytes() == 0)
+	// could never return true through this path. Currently dead code
+	// (nothing in the repo calls GetRemainingBytes() or Exhausted()), so
+	// this had no runtime effect, but fixing it before anything starts
+	// relying on it.
+	return (int)(limitBuf - BeginBuffer);
 }
 
 int AudioHandler::GetBytesUsed()

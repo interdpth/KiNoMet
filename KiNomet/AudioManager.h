@@ -4,6 +4,9 @@
 #include "AudioV1.h"
 #include "AudioV2.h"
 #include "AudioV3.h"
+#include "AudioV4.h"
+#include "AudioV5.h"
+#include "AudioV6.h"
 
 
 class AudioManager
