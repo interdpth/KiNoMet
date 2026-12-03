@@ -15,11 +15,11 @@ namespace KinometGui
         // Measured on real Steamboat Willie footage at its real budget (~2.5KB/s
         // of video), mean SSIM: 15fps full 0.748, 12fps full 0.766,
         // 15fps half 0.819, 12fps half 0.824.
-        public static int FPS = 24;
+        public static int FPS = 30;
         public static int SampleRate = RenderAudio.mffreq;
         // VideoFile.bin + audio_outputmain.bin together must fit in this many bytes;
         // the KVC1 encoder is given whatever the audio leaves over.
-        public static long MediaBudgetBytes = 4000000;
+        public static long MediaBudgetBytes = 8000000;
         // If ADPCM audio at the normal rate would use more than this share of the budget
         // (long videos), it is re-encoded at LowAudioRate instead to leave room for video.
         public static double MaxAudioShare = 0.5;
@@ -30,5 +30,13 @@ namespace KinometGui
         // (the ALIE trailer, 2.0) stay full res. "on"/"off" force it.
         public static string HalfRes = "off";
 
+        // Which audio codec KinometizeKvc1 uses by default (Program.cs's CLI
+        // entry point reads this instead of a bare hardcoded literal): 4 = 4-bit
+        // ADPCM, 5 = 3-bit ADPCM, 6 = AudioV6 "delta-VQ" (per-clip-trained
+        // codebook + BIOS LZ77 -- measured ~27% smaller than 4 AND higher SNR on
+        // the project's real test clip; see Program.cs's fuller comment). Left at
+        // 4 for now -- AudioV6 measures better but switching the shipped default
+        // is a product call, not something to flip silently here.
+        public static int AudioVersion = 4;
     }
 }

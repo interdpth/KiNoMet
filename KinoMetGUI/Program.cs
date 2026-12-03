@@ -31,7 +31,7 @@ namespace KinometGui
                 // ADPCM step table; measured ~27% smaller than option 4 AND a higher SNR
                 // on the project's real test clip, so prefer this over 4/5 unless you
                 // specifically need their fixed, content-independent bit cost).
-                int audioType = 4;
+                int audioType = KinoSettings.AudioVersion;
                 if (args.Length > 1) int.TryParse(args[1], out audioType);
                 // KinometizeKvc1(), not Kinometize(): bakes video with KVC1-C (see
                 // KiNomet/kvc1_load.cpp) instead of Cinepak.

@@ -19,7 +19,7 @@ extern "C"
 #include "../KiNomet/AudioHandler.h"
 extern "C"
 {
-	void VideoLoader();
+	void VideoLoader(bool skipOnStartEnabled);
 }
 //indicates if framebufer can be used as a buffer or not.
 int canDmaImage;
@@ -249,7 +249,7 @@ IWRAM bool handleFrame(VideoKinometPacket* packet)
 	return true;
 }
 
-void VideoLoader()
+void VideoLoader(bool skipOnStartEnabled)
 {
 	// Cartridge timing: the power-on default (4/2 ROM wait states, no prefetch)
 	// roughly halves the speed of everything running from ROM -- including the
@@ -274,6 +274,7 @@ void VideoLoader()
 	l.videoCallBack = (bool (*)(VideoKinometPacket*)) & handleFrame;
 	l.GetSize = (int (*)()) & GetSiz;
 	l.GetTicks = (unsigned int (*)()) & GetTicks;
+	l.SkipEnabled = skipOnStartEnabled;
 
 	SetupAudio();
 	//.StartPlaying();
@@ -294,7 +295,12 @@ void makemymonstergrow()
 int main(int arg, char** argv)
 {
 	//hackAddr = arg;
-	VideoLoader();
+	// Parameter controlling the press-START-to-skip feature (see
+	// kvc1_load.cpp's LoadKvc1 loop): when true, the first START press
+	// during playback shows "Press start again to skip", and a second
+	// START press ends the video early.
+	const bool skipOnStartEnabled = true;
+	VideoLoader(skipOnStartEnabled);
 	makemymonstergrow();
 }
 

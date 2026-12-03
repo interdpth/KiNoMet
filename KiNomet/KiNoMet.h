@@ -24,6 +24,12 @@ typedef struct KinometAviControl
 	unsigned int(*GetTicks)();
 	void (*init)();
 	KinoFileFormat Format;
+	// If true, the first START press during playback shows "Press start
+	// again to skip" and a second START press ends the video early (see
+	// kvc1_load.cpp's LoadKvc1 loop). Platforms that don't zero-init
+	// KinometAviControl (e.g. KinoMetGBA's "KinometAviControl l;") must set
+	// this explicitly -- VideoLoader() in KiNoMet_gba.cpp does.
+	bool SkipEnabled;
 };
 void LoadAVI(unsigned char* file,
 		int size,
