@@ -18,7 +18,23 @@ AudioKinometPacket::AudioKinometPacket(AudioVersion v, KinometPacket* kp) :Kinom
 	Version = v;
 }
 
-AudioKinometPacket::AudioKinometPacket(AudioVersion v, int SampleSSize, int frameId, int len, unsigned char* buf)
+// This is the one constructor every live audio codec (V0 through V6) actually
+// calls from GetNextFrame(). It was missing a base-class initializer entirely
+// (unlike its siblings below), so KinometPacket's default no-arg constructor
+// ran instead -- which never sets `packetType` at all, leaving it
+// indeterminate on every audio packet this engine produces. Nothing reads
+// GetPacketType()/packetType today, so this had no observable effect, but
+// it's exactly the kind of landmine that bites the moment someone adds
+// packet-type dispatch. Passing nullptr (not `this`) to the DataPacket*
+// parameter -- see DataPacket::DataPacket(DataPacket* p)'s own `p == nullptr`
+// check -- avoids a related bug in the sibling constructors just below,
+// which pass `this` there and so read this object's own FrameId/data/len
+// through that pointer before they're initialized (self-referential read of
+// indeterminate memory). Those sibling constructors aren't called from
+// anywhere in the codebase today, so that bug is currently dormant too, but
+// is left as-is here rather than guessing at a fix for genuinely dead code.
+AudioKinometPacket::AudioKinometPacket(AudioVersion v, int SampleSSize, int frameId, int len, unsigned char* buf) :
+	KinometPacket(PacketType::AUDIO, nullptr)
 {
 	this->Init();
 	Version = v;

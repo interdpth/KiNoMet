@@ -25,7 +25,12 @@ namespace KinometGui
                 // RenderAudio.RenderAudioV4 / KiNomet/AudioV4.cpp -- actually plays on GBA,
                 // 2:1 over raw PCM), 5 = 3-bit ADPCM (see RenderAudio.RenderAudioV5 /
                 // KiNomet/AudioV5.cpp -- 2.5:1, ~25% smaller than option 4 for a measured
-                // ~1.4dB SNR cost; pick this when the size budget is tight).
+                // ~1.4dB SNR cost; pick this when the size budget is tight), 6 = AudioV6
+                // "delta-VQ" (see RenderAudio.RenderAudioV6 / KiNomet/AudioV6.cpp -- a
+                // per-clip-trained delta codebook plus per-chunk BIOS LZ77, not a fixed
+                // ADPCM step table; measured ~27% smaller than option 4 AND a higher SNR
+                // on the project's real test clip, so prefer this over 4/5 unless you
+                // specifically need their fixed, content-independent bit cost).
                 int audioType = 4;
                 if (args.Length > 1) int.TryParse(args[1], out audioType);
                 // KinometizeKvc1(), not Kinometize(): bakes video with KVC1-C (see

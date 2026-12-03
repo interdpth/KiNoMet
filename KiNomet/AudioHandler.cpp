@@ -166,7 +166,16 @@ bool AudioHandler::Exhausted()
 
 int AudioHandler::GetRemainingBytes()
 {
-	return (int)(&limitBuf - &BeginBuffer);;
+	// Bug: this took the addresses of the member POINTERS (&limitBuf,
+	// &BeginBuffer) instead of their VALUES, so it measured the fixed
+	// struct-layout distance between two fields (always 3, the number of
+	// unsigned char* members between them) instead of actual ring-buffer
+	// bytes remaining -- meaning Exhausted() (GetRemainingBytes() == 0)
+	// could never return true through this path. Currently dead code
+	// (nothing in the repo calls GetRemainingBytes() or Exhausted()), so
+	// this had no runtime effect, but fixing it before anything starts
+	// relying on it.
+	return (int)(limitBuf - BeginBuffer);
 }
 
 int AudioHandler::GetBytesUsed()
