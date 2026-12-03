@@ -171,9 +171,11 @@
     <ClCompile Include="VideoKinometPacket.cpp" />
     <ClCompile Include="AudioV4.cpp" />
     <ClCompile Include="AudioV5.cpp" />
+    <ClCompile Include="AudioV6.cpp" />
     <ClCompile Include="adpcm_decode.c" />
     <ClCompile Include="adpcm3_decode.c" />
     <ClCompile Include="kvc1_decode.c" />
+    <ClCompile Include="audiov6_decode.c" />
     <ClCompile Include="kvc1_load.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -205,9 +207,11 @@
     <ClInclude Include="VideoKinometPacket.h" />
     <ClInclude Include="AudioV4.h" />
     <ClInclude Include="AudioV5.h" />
+    <ClInclude Include="AudioV6.h" />
     <ClInclude Include="adpcm_decode.h" />
     <ClInclude Include="adpcm3_decode.h" />
     <ClInclude Include="kvc1_decode.h" />
+    <ClInclude Include="audiov6_decode.h" />
     <ClInclude Include="kvc1_load.h" />
   </ItemGroup>
   <ItemGroup>

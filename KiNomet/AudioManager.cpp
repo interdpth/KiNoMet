@@ -29,6 +29,11 @@ void AudioManager::Init(AudioHeader* src, int len, int fps, int frames, int (*fu
 		hndlr = new AudioV5(src, frames, func);
 		ver = V5;
 	}
+	else if (hdr == 0x41555636)//AUV6 (delta-VQ + per-chunk BIOS LZ77 -- see AudioV6.h)
+	{
+		hndlr = new AudioV6(src, frames, func);
+		ver = V6;
+	}
 	if (hdr == 0x41555631)//AUV1
 	{
 		hndlr = new AudioV1(src, frames, func);

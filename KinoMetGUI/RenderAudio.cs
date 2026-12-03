@@ -26,7 +26,7 @@ namespace KinometGui.Properties
     }
     public class RenderAudio
     {
-        public static int mffreq = 8000;//10512;
+        public static int mffreq =10512; //7884;//8000;
         public static int zmfreq = 13379;
         public static int freq = mffreq;
         // MP3 (MPEG Layer III) only supports a fixed set of sample rates. 11025Hz (MPEG-2.5)
@@ -70,6 +70,9 @@ namespace KinometGui.Properties
                     break;
                 case 5:
                     RenderAudioV5();
+                    break;
+                case 6:
+                    RenderAudioV6();
                     break;
             }
         }
@@ -838,6 +841,131 @@ namespace KinometGui.Properties
 
             // Shipped as a raw binary (GBA links data/<fn>.bin; Windows loads it at runtime).
             File.Copy($"{OutputFolder}\\{fn}.raw", $"{OutputFolder}\\{fn}.bin", true);
+        }
+        /// <summary>
+        /// Stores audio as AudioV6 ("delta-VQ"): a per-clip-trained scalar delta
+        /// codebook (8- or 16-level, picked per chunk by whichever compresses
+        /// smaller after BIOS LZ77) instead of AudioV4/V5's fixed ADPCM step
+        /// tables -- see KiNomet/audiov6_decode.h for the full wire-format design
+        /// and KinoMetGUI/kvc1_tools/audiov6_encoder.py for the actual encoder and
+        /// the whole-clip/15-window validation behind picking this over plain
+        /// ADPCM (smaller AND a higher measured SNR on the project's real test
+        /// clip, not just a straight size-for-quality trade like AudioV5 is).
+        ///
+        /// Unlike AudioV4/V5 above, the actual compression is NOT implemented
+        /// here: this project has no dotnet/mono available in the environment
+        /// this codec was developed and verified in, so real compression logic
+        /// written directly in C# would have shipped untested. Instead this
+        /// shells out to audiov6_encoder.py -- the same RunPython/script-discovery
+        /// pattern Kinomet.cs already uses to invoke kvc1_encoder.py for video --
+        /// which WAS run and checked bit-exact, sample for sample, against the
+        /// real GBA-side decoder (audiov6_decode.c) on the full real test clip
+        /// before this was wired in.
+        /// </summary>
+        private void RenderAudioV6()
+        {
+            FileInfo srcAudio = new FileInfo(srcFile);
+
+            List<sbyte> srcStream = DecodeFile(srcAudio);
+            if (srcStream == null)
+            {
+                Console.WriteLine($"{srcAudio.Extension} is an unsupported format");
+                return;
+            }
+
+            string fn = srcAudio.Name.Replace(srcAudio.Extension, "");
+            // Two temp files handed to/from the Python encoder: raw signed-8-bit
+            // PCM in, the AudioV6 payload (codebooks + n_samples + chunks, no
+            // AudioHeader yet -- that's added below, same as every other codec
+            // here) out. Both are cleaned up once the payload's been read.
+            string pcmPath = $"{OutputFolder}\\{fn}_av6_pcm8.raw";
+            string payloadPath = $"{OutputFolder}\\{fn}_av6_payload.bin";
+
+            using (FileStream pcmFs = new FileStream(pcmPath, FileMode.Create))
+            using (BinaryWriter pcmBw = new BinaryWriter(pcmFs))
+            {
+                foreach (sbyte s in srcStream) pcmBw.Write(s);
+            }
+
+            byte[] encoded;
+            try
+            {
+                string encoderScript = FindAudioV6Encoder();
+                if (encoderScript == null)
+                {
+                    Console.WriteLine($"Could not find kvc1_tools\\audiov6_encoder.py next to {AppDomain.CurrentDomain.BaseDirectory} or in any parent folder. Rebuild so the scripts are copied to the output folder.");
+                    return;
+                }
+                if (File.Exists(payloadPath)) File.Delete(payloadPath);
+                string encoderArgs = $"\"{encoderScript}\" \"{pcmPath}\" \"{payloadPath}\" --freq {freq}";
+                // Reuses Kinomet.cs's RunPython (py -3 / python / python3 probing,
+                // 9009 = no working interpreter) rather than duplicating it --
+                // unlike FindKvc1Encoder, which is hardcoded to one script name,
+                // RunPython already just takes a command line, so there was
+                // nothing codec-specific to re-derive.
+                string encoderLog = Kinomet.RunPython(encoderArgs, out int encoderExit);
+                if (encoderLog.Length > 0) Console.WriteLine(encoderLog);
+                if (encoderExit != 0 || !File.Exists(payloadPath))
+                {
+                    Console.WriteLine($"audiov6_encoder.py failed (exit code {encoderExit}). It needs Python 3 with numpy.");
+                    return;
+                }
+                encoded = File.ReadAllBytes(payloadPath);
+            }
+            finally
+            {
+                if (File.Exists(pcmPath)) File.Delete(pcmPath);
+                if (File.Exists(payloadPath)) File.Delete(payloadPath);
+            }
+
+            AudioHeader aHdr = new AudioHeader(0x41555636, (uint)encoded.Length, (uint)srcAudio.Length, (ushort)audiov, (ushort)fps, (uint)freq);
+
+            if (File.Exists($"{OutputFolder}\\{fn}.raw")) File.Delete($"{OutputFolder}\\{fn}.raw");
+            using (FileStream fs = new FileStream($"{OutputFolder}\\{fn}.raw", FileMode.OpenOrCreate))
+            using (BinaryWriter bw = new BinaryWriter(fs))
+            {
+                byte[] fbuffer = new byte[AudioHeader.GetHdrSize()];
+                Util.Memset(fbuffer, 0, fbuffer.Length);
+                bw.Write(fbuffer);
+
+                bw.Write(encoded);
+
+                aHdr.compressedlength = (uint)encoded.Length;
+                aHdr.Write(bw);
+
+                bw.Close();
+            }
+
+            double ratio = encoded.Length > 0 ? (double)srcStream.Count / encoded.Length : 0;
+            Console.WriteLine($"AudioV6 (delta-VQ): {srcStream.Count} PCM bytes -> {encoded.Length} bytes ({ratio:0.00}x)");
+
+            // Shipped as a raw binary (GBA links data/<fn>.bin; Windows loads it at runtime).
+            File.Copy($"{OutputFolder}\\{fn}.raw", $"{OutputFolder}\\{fn}.bin", true);
+        }
+
+        /// <summary>
+        /// Locates kvc1_tools\audiov6_encoder.py, the same way Kinomet.cs's
+        /// FindKvc1Encoder locates kvc1_encoder.py: normally copied next to the
+        /// exe by the build, but walks up parent folders too so running from
+        /// bin\Debug against the source tree also works. Kept separate from
+        /// FindKvc1Encoder (rather than parameterizing it) since that method is
+        /// private to a different class and hardcodes its one target filename;
+        /// duplicating this ~10-line walk is cheaper and lower-risk than
+        /// widening and re-threading its signature for a second caller.
+        /// </summary>
+        private static string FindAudioV6Encoder()
+        {
+            var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+            while (dir != null)
+            {
+                foreach (var sub in new[] { "kvc1_tools", Path.Combine("KinoMetGUI", "kvc1_tools") })
+                {
+                    string candidate = Path.Combine(dir.FullName, sub, "audiov6_encoder.py");
+                    if (File.Exists(candidate)) return candidate;
+                }
+                dir = dir.Parent;
+            }
+            return null;
         }
     }
 }

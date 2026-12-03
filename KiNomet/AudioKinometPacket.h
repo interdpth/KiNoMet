@@ -9,6 +9,7 @@ enum AudioVersion :unsigned char
 	V3,
 	V4,
 	V5,
+	V6,
 	UNK
 };
 

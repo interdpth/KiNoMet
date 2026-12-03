@@ -290,7 +290,7 @@ namespace KinometGui
         /// output, nothing captured, returns ""); otherwise returns combined
         /// stdout+stderr.
         /// </summary>
-        private static string RunPython(string args, out int exitCode, bool showWindow = false)
+        internal static string RunPython(string args, out int exitCode, bool showWindow = false)
         {
             string lastError = "";
             foreach (var (exe, prefix) in new[] { ("py", "-3 "), ("python", ""), ("python3", "") })
