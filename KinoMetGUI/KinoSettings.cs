@@ -34,9 +34,13 @@ namespace KinometGui
         // entry point reads this instead of a bare hardcoded literal): 4 = 4-bit
         // ADPCM, 5 = 3-bit ADPCM, 6 = AudioV6 "delta-VQ" (per-clip-trained
         // codebook + BIOS LZ77 -- measured ~27% smaller than 4 AND higher SNR on
-        // the project's real test clip; see Program.cs's fuller comment). Left at
-        // 4 for now -- AudioV6 measures better but switching the shipped default
-        // is a product call, not something to flip silently here.
-        public static int AudioVersion = 4;
+        // the project's real test clip; see Program.cs's fuller comment). Switched
+        // to 6: on a real 22-minute episode (pkmn.mp4) at the 8MB MediaBudgetBytes
+        // cap, audio at AudioVersion 4 was 4,043,720 bytes (ADPCM, LowAudioRate
+        // fallback already triggered), leaving video only ~23 kbit/s -- visibly
+        // blocky on real hardware in high-motion/high-saturation scenes. AudioV6's
+        // ~27% smaller output hands roughly 1MB back to the video budget on this
+        // clip (confirmed: a deliberate choice, not a silent flip).
+        public static int AudioVersion = 6;
     }
 }
