@@ -279,7 +279,14 @@ class VQSearcher:
         d2 = (x * x).sum(axis=1)[:, None] - 2.0 * (x @ self.c.T) + self.c_norm[None, :]
         idx = d2.argmin(axis=1)
         best = np.maximum(d2[np.arange(len(idx)), idx], 0.0)
-        return idx.astype(np.uint8), best.astype(np.float32)
+        # u16, not u8: the wire format's VQ index width tracks codebook size
+        # (kvc1_encoder.py picks 1 or 2 bytes/index at write time -- see VERSION_WIDE_VQ
+        # there). This used to be u8 unconditionally, silently wrapping indices >=256
+        # modulo 256 whenever --clusters was raised past the format's old hard 256-entry
+        # cap; that corrupted reconstruction more severely the *larger* --clusters got,
+        # which is backwards from what a bigger codebook should do. u16 covers the
+        # header's n_codebook field (u16, so <=65535 entries) with no truncation.
+        return idx.astype(np.uint16), best.astype(np.float32)
 
 
 def motion_search(blocks, bh, bw, radius=4, progress=None):

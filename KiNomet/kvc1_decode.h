@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-// KVC1 (format versions 3 and 4) decoder core, plain C, shared verbatim by the GBA
+// KVC1 (format versions 3, 4 and 5) decoder core, plain C, shared verbatim by the GBA
 // and Windows builds. File format: KinoMetGUI/kvc1_tools/kvc1_encoder.py's
 // module docstring. Python reference decoder: kvc1_decode_ref.py.
 //
@@ -39,8 +39,9 @@ typedef struct {
     uint16_t width, height, blocks_w, nblocks;
     uint8_t  fps;
     uint8_t  gray;             // header flag: colours are 1-byte grey levels
-    uint8_t  version;          // 3 or 4
+    uint8_t  version;          // 3, 4 or 5
     uint8_t  motion;           // header flag: MOTION blocks, needs `prev`
+    uint8_t  vq_wide;          // version >= 5: VQ indices below are 2 bytes, not 1
     uint16_t *scratch;         // caller-supplied KVC1_MOTION_CAP*16 u16, required
                                // when `motion` is set (else NULL)
     uint32_t n_frames;

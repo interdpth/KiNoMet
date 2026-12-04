@@ -53,7 +53,8 @@ def decode(path):
     data = open(path, "rb").read()
     assert data[:4] == b"KVC1", "bad magic"
     ver, fps, w, h, n_cb, n_frames, max_declen, flags = struct.unpack_from("<BBHHHIII", data, 4)
-    assert ver in (3, 4), f"unsupported version {ver}"
+    assert ver in (3, 4, 5), f"unsupported version {ver}"
+    vq_wide = ver >= 5
     gray = bool(flags & 1)
     G = np.uint16(0x421)  # grey g -> RGB555 g|g<<5|g<<10
     pos = 24
@@ -106,7 +107,7 @@ def decode(path):
             paint = np.frombuffer(dec, dtype="<u2", count=2 * n_paint, offset=p).reshape(n_paint, 2); p += 4 * n_paint
             pal4 = np.frombuffer(dec, dtype=[("c", "<u2", (4,)), ("i", "<u4")], count=n_pal4, offset=p); p += 12 * n_pal4
         mot = np.frombuffer(dec, dtype=np.uint8, count=n_mot, offset=p); p += n_mot
-        vq = np.frombuffer(dec, dtype=np.uint8, offset=p)
+        vq = np.frombuffer(dec, dtype="<u2" if vq_wide else np.uint8, offset=p)
         oi = fi = bi = ri = vi = pi = qi = mi = 0
         bits = np.arange(16, dtype=np.uint16)
         for _ in range(nfr):

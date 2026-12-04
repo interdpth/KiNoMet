@@ -74,8 +74,9 @@ int kvc1_reader_init(kvc1_reader_t *rd, const uint8_t *file, uint32_t size,
                      uint8_t *buf, uint32_t bufsize) {
     if (size < 24 || file[0] != 'K' || file[1] != 'V' || file[2] != 'C' || file[3] != '1')
         return KVC1_ERR_MAGIC;
-    if (file[4] != 3 && file[4] != 4) return KVC1_ERR_VERSION;
+    if (file[4] < 3 || file[4] > 5) return KVC1_ERR_VERSION;
     rd->version = file[4];
+    rd->vq_wide = (uint8_t)(rd->version >= 5);
     rd->file = file;
     rd->size = size;
     rd->fps = file[5];
@@ -217,15 +218,18 @@ int kvc1_reader_next_frame(kvc1_reader_t *rd, uint16_t *framebuffer16, int strid
                 else { fill_block(dst, stride, rd16(flat)); flat += 2; }
                 break;
             case 2: { /* VQ */
+                uint32_t vi;
+                if (rd->vq_wide) { vi = (uint32_t)vq[0] | ((uint32_t)vq[1] << 8); vq += 2; }
+                else { vi = (uint32_t)(*vq++); }
                 if (gray) {
-                    const uint8_t *e = rd->codebook + (uint32_t)(*vq++) * 16u;
+                    const uint8_t *e = rd->codebook + vi * 16u;
                     for (int r = 0; r < 4; r++, dst += stride, e += 4) {
                         dst[0] = KVC1_GREY(e[0]); dst[1] = KVC1_GREY(e[1]);
                         dst[2] = KVC1_GREY(e[2]); dst[3] = KVC1_GREY(e[3]);
                     }
                     break;
                 }
-                const uint8_t *e = rd->codebook + (uint32_t)(*vq++) * 32u;
+                const uint8_t *e = rd->codebook + vi * 32u;
                 for (int r = 0; r < 4; r++, dst += stride, e += 8) {
                     dst[0] = rd16(e); dst[1] = rd16(e + 2); dst[2] = rd16(e + 4); dst[3] = rd16(e + 6);
                 }

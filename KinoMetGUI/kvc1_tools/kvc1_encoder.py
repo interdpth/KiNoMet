@@ -15,7 +15,9 @@ file lands just under that size.
 File layout (little-endian; every chunk payload starts 4-byte aligned, which
 the GBA BIOS LZ77 call requires):
   0   magic        "KVC1"
-  4   version      u8   = 4 (3 = same without MOTION; decoders read both)
+  4   version      u8   = 4 (3 = same without MOTION; 5 = same as 4 but VQ indices
+                          below are u16 not u8, written automatically whenever the
+                          codebook has more than 256 entries; decoders read all three)
   5   fps          u8
   6   width        u16
   8   height       u16
@@ -60,7 +62,7 @@ Decoded chunk:
                      (x+dx, y+dy). The source block always lies inside the
                      frame. The previous frame is what was on screen before
                      this frame's blocks were drawn.
-  vq[...]            u8 codebook index
+  vq[...]            u8 codebook index (u16 LE in version 5)
 Pixels within a block are raster order (row 0 left-to-right, then row 1 ...).
 """
 import argparse
@@ -86,6 +88,12 @@ from kvc1_codec import (  # noqa: E402
 
 MAGIC = b"KVC1"
 VERSION = 4
+# Version 5: identical to 4 (has MOTION) except VQ indices are 2 bytes (LE) instead
+# of 1, lifting the codebook above 256 entries -- written automatically (see
+# write_file()) whenever n_codebook > 256; small-codebook files are unaffected and
+# still get the cheaper 1-byte-per-index version-4 format. Old (pre-this-change)
+# decoders correctly refuse a v5 file (KVC1_ERR_VERSION) instead of misreading it.
+VERSION_WIDE_VQ = 5
 HEADER_SIZE = 24
 CHUNK_HDR_SIZE = 12
 CHUNK_INNER_HDR = 14
@@ -186,7 +194,7 @@ class Prepared:
         self.blocks = blocks      # (F,nb,16,3) uint8 RGB555
         self.weight = weight      # (F,nb) float32 persistence weight
         self.ana = ana            # dict of (F,nb,...) arrays
-        self.vq_idx = vq_idx      # (F,nb) uint8
+        self.vq_idx = vq_idx      # (F,nb) uint16 (see kvc1_codec.VQSearcher.search)
         self.d_vq = d_vq          # (F,nb) float32
         self.codebook = codebook  # (C,16,3) uint8
         self.bh, self.bw, self.fps = bh, bw, fps
@@ -293,7 +301,7 @@ def prepare(video_path, w, h, fps, n_clusters, dither, persist_cap=45, seed=0, m
     codebook = train_codebook(blocks[fidx, bidx], n_clusters=n_clusters, seed=seed)
 
     vs = VQSearcher(codebook)
-    vq_idx = np.empty((F, nb), dtype=np.uint8)
+    vq_idx = np.empty((F, nb), dtype=np.uint16)
     d_vq = np.empty((F, nb), dtype=np.float32)
     prog = Progress("matching codebook", F)
     for f in range(F):
@@ -318,7 +326,16 @@ def run_pass(P, lam, chunk_cap, label="encoding"):
     sse = 0.0
     bumped = 0
     frame_budget = chunk_cap - CHUNK_INNER_HDR
-    mb = MODE_BYTES_GRAY if P.gray else MODE_BYTES
+    n_cb = P.codebook.shape[0]
+    wide_vq = n_cb > 256
+    # Copy, don't mutate the shared module-level constant: when wide_vq, VQ really
+    # costs 2 bytes/block on the wire, not 1 -- the rate-distortion mode choice (and
+    # the per-frame chunk_cap-fit estimate below, which exists to keep any one frame
+    # decodable into the GBA's fixed KVC1_CHUNK_CAP buffer) must see the real cost or
+    # it systematically over-picks VQ and under-estimates frame size.
+    mb = (MODE_BYTES_GRAY if P.gray else MODE_BYTES).copy()
+    if wide_vq:
+        mb[MODE_VQ] = 2.0
     gather = MotionGather(P.bh, P.bw) if P.mv is not None else None
     prog = Progress(label, F)
     for f in range(F):
@@ -378,7 +395,7 @@ def run_pass(P, lam, chunk_cap, label="encoding"):
             flat_bytes = pack555(flat_c).astype("<u2").tobytes()
             btc_bytes = np.stack([pack555(c0), pack555(c1), mask], axis=1).astype("<u2").tobytes()
             raw_bytes = pack555(raw_b).astype("<u2").tobytes()
-        vq_bytes = vqi.tobytes()
+        vq_bytes = (vqi.astype("<u2") if wide_vq else vqi.astype(np.uint8)).tobytes()
         pc, pm = p_col[m_paint], p_mask[m_paint]
         qc, qi = a["pal4_c"][f][m_pal4], a["pal4_idx"][f][m_pal4]
         if P.gray:
@@ -479,9 +496,11 @@ def write_file(path, P, cchunks):
     h = P.bh * 4
     w = P.bw * 4
     n_cb = P.codebook.shape[0]
+    assert n_cb <= 65535, f"{n_cb}-entry codebook doesn't fit the header's u16 n_codebook field"
+    version = VERSION_WIDE_VQ if n_cb > 256 else VERSION
     max_declen = max(len(dec) for _, dec, _, _ in cchunks)
     out = bytearray()
-    out += MAGIC + struct.pack("<BBHHHIII", VERSION, P.fps, w, h, n_cb, F, max_declen, (1 if P.gray else 0) | (2 if P.mv is not None else 0))
+    out += MAGIC + struct.pack("<BBHHHIII", version, P.fps, w, h, n_cb, F, max_declen, (1 if P.gray else 0) | (2 if P.mv is not None else 0))
     assert len(out) == HEADER_SIZE
     if P.gray:
         out += P.codebook[:, :, 0].astype(np.uint8).tobytes()
