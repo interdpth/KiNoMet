@@ -165,7 +165,11 @@ def encode_chunk(samples_chunk: np.ndarray, codebook_i8, valpred_start: int,
     deltas[int32 np array] -- the raw pre-quantization target_delta for
     each sample, i.e. sample[i] minus the real valpred at that step; used
     by build_payload's two-pass refinement to retrain the codebook on
-    what was actually asked of it, not a proxy)."""
+    what was actually asked of it, not a proxy -- and n_sat, how many of
+    this chunk's samples landed on the codebook's lowest or highest entry.
+    A high n_sat means the codebook's range doesn't actually cover the
+    deltas this chunk needs -- see build_payload's refinement sanity
+    check)."""
     cb = list(codebook_i8)  # ascending, int8-range
     n_levels = len(cb)
     midpoints = [(cb[i] + cb[i + 1]) / 2.0 for i in range(n_levels - 1)]
@@ -189,8 +193,10 @@ def encode_chunk(samples_chunk: np.ndarray, codebook_i8, valpred_start: int,
         valpred = v
         decoded_list[i] = v
 
-    return (np.array(codes_list, dtype=np.uint8), np.array(decoded_list, dtype=np.int8),
-            valpred, np.array(deltas_list, dtype=np.int32))
+    codes_arr = np.array(codes_list, dtype=np.uint8)
+    n_sat = int(np.count_nonzero((codes_arr == 0) | (codes_arr == n_levels - 1)))
+    return (codes_arr, np.array(decoded_list, dtype=np.int8),
+            valpred, np.array(deltas_list, dtype=np.int32), n_sat)
 
 
 def pack_words(codes: np.ndarray, width: int) -> bytes:
@@ -251,13 +257,19 @@ def _encode_all_chunks(samples: np.ndarray, cb3_i8, cb4_i8, collect_deltas: bool
     targets) and the final output pass (collect_deltas=False).
 
     Returns (payload_body[bytes, no header], full_decoded[int8 array],
-    used_3bit, used_4bit, deltas3[int32 array or None], deltas4[...]) --
-    deltas3/deltas4 hold the real target_delta values from only the chunks
-    that ended up choosing that width, concatenated in playback order."""
+    used_3bit, used_4bit, sat_3bit, sat_4bit, deltas3[int32 array or
+    None], deltas4[...]) -- deltas3/deltas4 hold the real target_delta
+    values from only the chunks that ended up choosing that width,
+    concatenated in playback order; sat_3bit/sat_4bit are the total
+    saturated-sample counts (see encode_chunk's docstring) from only the
+    samples that ended up on that width, used by build_payload to sanity
+    -check a codebook's actual range against what it's really decoding."""
     n_total = len(samples)
     n_chunks = (n_total + AUDIOV6_CHUNK_SAMPLES - 1) // AUDIOV6_CHUNK_SAMPLES
     used_3bit = 0
     used_4bit = 0
+    sat_3bit = 0
+    sat_4bit = 0
     valpred = 0  # single real predictor state, carried across every chunk
     full_decoded = np.empty(n_total, dtype=np.int8)
     out = bytearray()
@@ -273,8 +285,8 @@ def _encode_all_chunks(samples: np.ndarray, cb3_i8, cb4_i8, collect_deltas: bool
         # previous chunk's chosen width actually left it) -- this is the
         # fix for the cross-width desync bug described in encode_chunk's
         # docstring.
-        codes3, dec3, vp3, d3 = encode_chunk(chunk_samples, cb3_i8, valpred)
-        codes4, dec4, vp4, d4 = encode_chunk(chunk_samples, cb4_i8, valpred)
+        codes3, dec3, vp3, d3, sat3 = encode_chunk(chunk_samples, cb3_i8, valpred)
+        codes4, dec4, vp4, d4, sat4 = encode_chunk(chunk_samples, cb4_i8, valpred)
 
         tag3, payload3 = encode_chunk_candidate(codes3, 3)
         tag4, payload4 = encode_chunk_candidate(codes4, 4)
@@ -284,6 +296,7 @@ def _encode_all_chunks(samples: np.ndarray, cb3_i8, cb4_i8, collect_deltas: bool
             valpred = vp3
             full_decoded[s:e] = dec3
             used_3bit += 1
+            sat_3bit += sat3
             if collect_deltas:
                 deltas3_parts.append(d3)
         else:
@@ -291,6 +304,7 @@ def _encode_all_chunks(samples: np.ndarray, cb3_i8, cb4_i8, collect_deltas: bool
             valpred = vp4
             full_decoded[s:e] = dec4
             used_4bit += 1
+            sat_4bit += sat4
             if collect_deltas:
                 deltas4_parts.append(d4)
 
@@ -300,14 +314,35 @@ def _encode_all_chunks(samples: np.ndarray, cb3_i8, cb4_i8, collect_deltas: bool
         if pad:
             out += b"\x00" * pad
 
-    deltas3 = np.concatenate(deltas3_parts) if collect_deltas else None
-    deltas4 = np.concatenate(deltas4_parts) if collect_deltas else None
     if collect_deltas:
-        if deltas3.size == 0:
-            deltas3 = np.array([], dtype=np.int32)
-        if deltas4.size == 0:
-            deltas4 = np.array([], dtype=np.int32)
-    return bytes(out), full_decoded, used_3bit, used_4bit, deltas3, deltas4
+        # np.concatenate([]) raises -- a width that never won a single
+        # chunk in this pass (common: e.g. a clip quiet/simple enough that
+        # 3-bit always compresses smaller) must still yield a valid empty
+        # array here, not crash the whole encode.
+        deltas3 = np.concatenate(deltas3_parts) if deltas3_parts else np.array([], dtype=np.int32)
+        deltas4 = np.concatenate(deltas4_parts) if deltas4_parts else np.array([], dtype=np.int32)
+    else:
+        deltas3 = deltas4 = None
+    return bytes(out), full_decoded, used_3bit, used_4bit, sat_3bit, sat_4bit, deltas3, deltas4
+
+
+# Refinement is rejected (falls back to the unrefined, whole-clip-trained
+# codebook) if it does not measurably help -- see build_payload. A width's
+# refinement is trained only on the real deltas from whichever chunks pass 1
+# happened to assign to it (a file-size proxy, not a fidelity guarantee), so
+# on a clip where that subset isn't representative of the full dynamic range
+# a width is actually used for, the retrained codebook can end up far
+# narrower than the signal it's asked to decode -- confirmed on real
+# ~3.3-minute clips, where a refined 4-bit codebook (int8 range [-128,127])
+# came out covering as little as [-4,13], and the chunks the final pass then
+# sent through it saturated (landed on that codebook's lowest/highest entry,
+# i.e. couldn't actually track the sample) up to 71% of the time -- audible
+# as crackle/distortion concentrated in those chunks. SAT_RATE_MAX catches
+# that directly (saturation is content-independent, unlike comparing SNR
+# across two different chunk-assignment outcomes); SNR_EPS guards against
+# refinement that passes the saturation check but still nets out worse.
+SAT_RATE_MAX = 0.08
+SNR_EPS = 0.05
 
 
 def build_payload(samples: np.ndarray, freq: int, report=True, refine=True):
@@ -321,41 +356,60 @@ def build_payload(samples: np.ndarray, freq: int, report=True, refine=True):
     cb3_i8 = quantize_codebook_i8(train_codebook(samples, 8))
     cb4_i8 = quantize_codebook_i8(train_codebook(samples, 16))
 
-    pass1_snr = None
-    if refine:
-        # Pass 1: a real encode with the initial codebooks, purely to learn
-        # (a) which chunks really end up at which width and (b) the real
-        # target_delta values each codebook is actually asked to quantize
-        # (see module docstring point 3b and refine_codebook's docstring).
-        _, pass1_decoded, _, _, deltas3, deltas4 = _encode_all_chunks(
-            samples, cb3_i8, cb4_i8, collect_deltas=True)
-        if report:
-            pass1_snr = snr_db(samples, pass1_decoded)
-        cb3_i8 = refine_codebook(deltas3, 8, cb3_i8)
-        cb4_i8 = refine_codebook(deltas4, 16, cb4_i8)
+    # Pass 1: a real encode with the initial (unrefined) codebooks. Always
+    # run, even when refine=False asks to skip refinement entirely --
+    # cheap compared to training/pass 2, and this is also the fallback
+    # output if refinement (below) doesn't actually pay for itself.
+    (payload1, decoded1, used3_1, used4_1,
+     sat3_1, sat4_1, deltas3, deltas4) = _encode_all_chunks(
+        samples, cb3_i8, cb4_i8, collect_deltas=refine)
+    snr1 = snr_db(samples, decoded1) if report or refine else None
 
-    # Final pass: the real output, against the (possibly refined) codebooks.
-    payload_body, full_decoded, used_3bit, used_4bit, _, _ = _encode_all_chunks(
-        samples, cb3_i8, cb4_i8, collect_deltas=False)
+    chosen_cb3, chosen_cb4 = cb3_i8, cb4_i8
+    chosen_payload, chosen_used3, chosen_used4 = payload1, used3_1, used4_1
+    refine_note = None
+
+    if refine:
+        cb3_r = refine_codebook(deltas3, 8, cb3_i8)
+        cb4_r = refine_codebook(deltas4, 16, cb4_i8)
+        (payload2, decoded2, used3_2, used4_2,
+         sat3_2, sat4_2, _, _) = _encode_all_chunks(samples, cb3_r, cb4_r, collect_deltas=False)
+        snr2 = snr_db(samples, decoded2)
+        sat_rate2 = max(sat3_2 / used3_2 / AUDIOV6_CHUNK_SAMPLES if used3_2 else 0.0,
+                         sat4_2 / used4_2 / AUDIOV6_CHUNK_SAMPLES if used4_2 else 0.0)
+        # (an approximation when the last chunk is short; good enough for a
+        # threshold check -- exact per-sample rates aren't needed here)
+        if sat_rate2 <= SAT_RATE_MAX and snr2 >= snr1 - SNR_EPS:
+            chosen_cb3, chosen_cb4 = cb3_r, cb4_r
+            chosen_payload, chosen_used3, chosen_used4 = payload2, used3_2, used4_2
+        else:
+            refine_note = (f"rejected: refined codebooks would saturate "
+                            f"{sat_rate2:.1%} of samples in their chunks "
+                            f"(cap {SAT_RATE_MAX:.0%}) and/or drop SNR "
+                            f"{snr1:.2f} -> {snr2:.2f} dB; kept the unrefined "
+                            f"codebook instead")
 
     out = bytearray()
-    out += np.array(cb3_i8, dtype=np.int8).tobytes()
-    out += np.array(cb4_i8, dtype=np.int8).tobytes()
+    out += np.array(chosen_cb3, dtype=np.int8).tobytes()
+    out += np.array(chosen_cb4, dtype=np.int8).tobytes()
     out += struct.pack("<I", n_total)
-    out += payload_body
+    out += chosen_payload
 
     if report:
         n_chunks = (n_total + AUDIOV6_CHUNK_SAMPLES - 1) // AUDIOV6_CHUNK_SAMPLES
         print(f"[audiov6_encoder] {n_total} samples, {n_chunks} chunks "
               f"({AUDIOV6_CHUNK_SAMPLES} samples/chunk)")
-        print(f"  codebook3 (3-bit): {cb3_i8}")
-        print(f"  codebook4 (4-bit): {cb4_i8}")
-        if pass1_snr is not None:
-            print(f"  whole-clip SNR: pass 1 (pre-refinement) {pass1_snr:.2f} dB "
-                  f"-> final (refined codebook) {snr_db(samples, full_decoded):.2f} dB")
+        print(f"  codebook3 (3-bit): {chosen_cb3}")
+        print(f"  codebook4 (4-bit): {chosen_cb4}")
+        if refine_note is not None:
+            print(f"  two-pass refinement: {refine_note}")
+            print(f"  whole-clip SNR (unrefined, shipped): {snr1:.2f} dB")
+        elif refine:
+            print(f"  whole-clip SNR: pass 1 (pre-refinement) {snr1:.2f} dB "
+                  f"-> final (refined codebook, shipped): {snr_db(samples, decoded2):.2f} dB")
         else:
-            print(f"  whole-clip SNR (actual chosen path): {snr_db(samples, full_decoded):.2f} dB")
-        print(f"  chunks using 3-bit: {used_3bit}  4-bit: {used_4bit}")
+            print(f"  whole-clip SNR (actual chosen path): {snr1:.2f} dB")
+        print(f"  chunks using 3-bit: {chosen_used3}  4-bit: {chosen_used4}")
         print(f"  payload size: {len(out)} bytes")
 
     return bytes(out)
